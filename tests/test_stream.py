@@ -10,6 +10,11 @@ from orion.stream import Stream, decode_raw, pick
 
 
 def fake_adb(tmp_path, body):
+    if sys.platform == "win32":
+        (tmp_path / "adb.py").write_text(body)
+        path = tmp_path / "adb.bat"
+        path.write_text(f'@"{sys.executable}" "{tmp_path / "adb.py"}" %*\n')
+        return str(path)
     path = tmp_path / "adb"
     path.write_text(f"#!{sys.executable}\n{body}")
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -23,7 +28,6 @@ def wait(cond, seconds=8):
     return cond()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="skrypt zastępujący adb wymaga powłoki uniksowej")
 def test_decodes_video_from_device(tmp_path):
     file = tmp_path / "v.h264"
     with av.open(str(file), "w", format="h264") as out:
@@ -35,7 +39,7 @@ def test_decodes_video_from_device(tmp_path):
     adb = fake_adb(tmp_path, f"import sys, time\ndata = open({str(file)!r}, 'rb').read()\n"
                              "for i in range(0, len(data), 200):\n"
                              "    sys.stdout.buffer.write(data[i:i + 200])\n    sys.stdout.flush()\n"
-                             "    time.sleep(0.02)\ntime.sleep(30)\n")
+                             "    time.sleep(0.02)\ntime.sleep(8)\n")
     s = Stream(adb, "x", (720, 1280))
     try:
         assert wait(lambda: len(s.frames()) >= 3)
@@ -44,7 +48,6 @@ def test_decodes_video_from_device(tmp_path):
         s.stop()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="skrypt zastępujący adb wymaga powłoki uniksowej")
 def test_gives_up_when_device_cannot_record(tmp_path):
     logs = []
     s = Stream(fake_adb(tmp_path, "raise SystemExit(1)"), "x", (720, 1280), pause=0.01, log=logs.append)
@@ -52,7 +55,6 @@ def test_gives_up_when_device_cannot_record(tmp_path):
     assert s.frames() == [] and "nie widzę pocisków" in logs[-1]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="skrypt zastępujący adb wymaga powłoki uniksowej")
 def test_uses_quick_screenshots_when_recording_is_not_supported(tmp_path):
     adb = fake_adb(tmp_path, "import sys, struct\nif 'screenrecord' in sys.argv: raise SystemExit(1)\n"
                              "sys.stdout.buffer.write(struct.pack('<4I', 72, 128, 1, 0) + bytes([10, 20, 30, 255]) * 9216)\n")
