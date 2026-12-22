@@ -4,13 +4,15 @@ from pathlib import Path
 
 import cv2
 
-from .battle import Fighter
+from .battle import LAG, Fighter
 from .device import DeviceError
-from .motion import camera_shift, find_shots
+from .motion import camera_shift, find_shots, threats
 from .screens import Action, decide
 from .vision import WIDTH, boss_alive, find_bars, has_pause, normalize
 
 OCR_EVERY = 3.0       # w walce czytaj napisy co tyle sekund
+OCR_RARELY = 15.0     # a gdy widać ikonę pauzy, tak rzadko: czytanie trwa ok. 0,6 s i wtedy bot stoi
+VIDEO_LAG = 0.1       # opóźnienie samego obrazu
 UNKNOWN_BACK = 8.0    # nieznany ekran: po tylu sekundach naciśnij Wstecz
 UNKNOWN_LIMIT = 10    # po tylu nieudanych próbach zakończ
 START_LIMIT = 4
@@ -39,6 +41,9 @@ class Bot:
         self.last_ocr = self.last_app_check = float("-inf")
         self.unknown_since = self.wait_since = None
         self.pause_seen = False
+        self.hidden = 0       # od ilu klatek nie widać ikony pauzy
+        self.lag = LAG
+        self.record, self.video = False, None
         self.trio = None      # trzy ostatnie klatki z podglądu na żywo
         self.before = None    # (klatka, bohater) sprzed ostatniego ruchu
         self.wave = ""
@@ -73,8 +78,10 @@ class Bot:
         hero, enemies = find_bars(frame)
         pause = has_pause(frame)
         self.pause_seen |= pause
-        covered = self.pause_seen and not pause  # okno albo efekt zasłania ekran walki
-        if self.in_battle and hero and not covered and now - self.last_ocr < OCR_EVERY:
+        self.hidden = 0 if pause else self.hidden + 1
+        covered = self.pause_seen and self.hidden >= 2  # okno zasłania ekran walki
+        every = OCR_RARELY if self.pause_seen else OCR_EVERY
+        if self.in_battle and (hero or pause) and not covered and now - self.last_ocr < every:
             self._fight(hero, enemies, frame, now)
             return None
 
@@ -102,7 +109,9 @@ class Bot:
         if action.note and action.note != self.wave:
             self.wave = action.note
             self.log(f"Fala {self.wave}")
-        self._fight(hero, enemies, frame, now)
+        if hero is None:
+            self._fight(hero, enemies, frame, now)
+        # Gdy widać bohatera, najpierw spójrz jeszcze raz: podczas czytania napisów obraz się zestarzał.
 
     def _on_tap(self, action, *_):
         self.log(f"Klikam: {action.note}")
@@ -176,7 +185,11 @@ class Bot:
         return False
 
     def _fight(self, hero, enemies, frame, now):
-        move = self.fighter.step(hero, enemies, frame.shape[0], now, *self._motion(hero, frame), boss_alive(frame))
+        shots, velocity, moved = self._motion(hero, frame)
+        self.fighter.lag = self.lag
+        move = self.fighter.step(hero, enemies, frame.shape[0], now, shots, velocity, moved, boss_alive(frame))
+        if self.record:
+            self._film(frame, hero, enemies, shots, move)
         self.before = (frame, hero) if move else None
         if move is None:
             self.sleep(0.05)
@@ -189,7 +202,10 @@ class Bot:
             self.log(f"[test] ruch ({dx:+.1f}, {dy:+.1f}) {ms} ms, wrogów: {len(enemies)}")
             self.sleep(0.3)
         else:
+            start = self.clock()
             self.dev.swipe(jx * w, jy * h, jx * w + dx * r, jy * h + dy * r, ms)
+            delay = VIDEO_LAG + self.clock() - start - ms / 1000
+            self.lag += 0.3 * (min(max(delay, 0.12), 0.8) - self.lag)
 
     def _motion(self, hero, frame):
         """(pociski, prędkość bohatera, jego przesunięcie od ostatniego ruchu)"""
@@ -214,6 +230,32 @@ class Bot:
     def _back(self):
         if not self.dry:
             self.dev.back()
+
+    def _film(self, frame, hero, enemies, shots, move):
+        """Nagranie tego, co bot widzi: ramki wrogów, tory pocisków (czerwone = groźne) i ruch bohatera."""
+        img, danger = frame.copy(), threats(shots, hero) if hero else []
+        for s in shots:
+            color = (0, 0, 255) if s in danger else (255, 255, 0)
+            cv2.arrowedLine(img, (int(s.x), int(s.y)), (int(s.x + s.vx * 0.3), int(s.y + s.vy * 0.3)), color, 4)
+        for e in enemies:
+            cv2.rectangle(img, (int(e.x - 34), int(e.y - 9)), (int(e.x + 34), int(e.y + 9)), (0, 255, 255), 2)
+        if hero and move:
+            x, y = int(hero.x), int(hero.y + 45)
+            cv2.arrowedLine(img, (x, y), (int(x + move[0] * 130), int(y + move[1] * 130)), (0, 255, 0), 6)
+        note = f"{time.strftime('%H:%M:%S')} lag {self.lag:.2f} {'live' if self.trio else 'zrzut'}"
+        cv2.putText(img, note, (10, img.shape[0] - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        img = cv2.resize(img, (img.shape[1] // 4 * 2, img.shape[0] // 4 * 2), interpolation=cv2.INTER_AREA)
+        if self.video is None:
+            self.debug_dir.mkdir(exist_ok=True)
+            path = str(self.debug_dir / f"gra-{time.strftime('%Y%m%d-%H%M%S')}.mp4")
+            self.video = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 5, (img.shape[1], img.shape[0]))
+            self.log(f"Nagrywam podgląd: {path}")
+        self.video.write(img)
+
+    def close(self):
+        if self.video:
+            self.video.release()
+            self.video = None
 
     def _save(self, frame):
         self.debug_dir.mkdir(exist_ok=True)

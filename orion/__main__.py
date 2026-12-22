@@ -29,6 +29,7 @@ def main():
                    help="run = graj, check = sprawdź połączenie i bieżący ekran, image = sprawdź plik ze zrzutem")
     p.add_argument("file", nargs="?", help="plik dla polecenia image")
     p.add_argument("--dry-run", action="store_true", help="tylko pokazuj decyzje, niczego nie klikaj")
+    p.add_argument("--record", action="store_true", help="nagrywaj do folderu debug to, co widzi bot")
     p.add_argument("--runs", type=int, help="ile gier zagrać (0 = bez limitu)")
     p.add_argument("--config", default=ROOT / "config.yaml")
     a = p.parse_args()
@@ -60,6 +61,7 @@ def main():
         return 0
 
     bot = Bot(dev, Reader(), cfg, dry_run=a.dry_run, debug_dir=ROOT / "debug")
+    bot.record = a.record
     print("Gram. Zatrzymanie: Ctrl+C.")
     try:
         if cfg.get("fast_capture", True):
@@ -69,6 +71,7 @@ def main():
         print(f"\nZatrzymano. Rozegrane gry: {bot.runs}.")
     finally:
         dev.stop_stream()
+        bot.close()
     return 0
 
 

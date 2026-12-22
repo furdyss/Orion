@@ -1,5 +1,6 @@
 """Połączenie z telefonem lub emulatorem przez ADB."""
 import re
+import socket
 import subprocess
 
 import cv2
@@ -24,6 +25,7 @@ class Device:
         self.adb = adb or _adb_path()
         self.width = self.height = 0  # rozmiar ostatniego zrzutu
         self.stream = None
+        self.server = ("127.0.0.1", 5037)  # serwer ADB
         if serial and ":" in serial:
             self._raw("connect", serial)
         self.serial = serial or self._find()
@@ -42,7 +44,10 @@ class Device:
         rows = [line.split("\t") for line in lines if "\t" in line]
         if any(state == "unauthorized" for _, state in rows):
             raise DeviceError("Telefon czeka na zgodę: potwierdź debugowanie USB na jego ekranie.")
-        return [serial for serial, state in rows if state == "device"]
+        found = [serial for serial, state in rows if state == "device"]
+        # Ten sam emulator bywa widoczny dwa razy: emulator-5554 i 127.0.0.1:5555.
+        twins = {f"127.0.0.1:{int(s[9:]) + 1}" for s in found if re.fullmatch(r"emulator-\d+", s)}
+        return [s for s in found if s not in twins]
 
     def _find(self):
         found = self._online()
@@ -88,11 +93,31 @@ class Device:
 
         return pick(self.stream.frames(), now)
 
+    def _touch(self, *args):
+        """Wysyła dotyk prosto do serwera ADB; uruchamianie programu adb za każdym razem opóźnia ruch."""
+        args = ("input", *(str(a) for a in args))
+        try:
+            conn = socket.create_connection(self.server, timeout=2)
+        except OSError:
+            self.shell(*args)
+            return
+        with conn:
+            try:
+                conn.settimeout(20)
+                for cmd in (f"host:transport:{self.serial}", f"shell:{' '.join(args)}"):
+                    conn.sendall(f"{len(cmd):04x}{cmd}".encode())
+                    if conn.recv(4, socket.MSG_WAITALL) != b"OKAY":
+                        raise DeviceError("Urządzenie nie przyjęło dotyku.")
+                while conn.recv(4096):  # koniec danych = ruch się skończył
+                    pass
+            except OSError as e:
+                raise DeviceError(f"Urządzenie nie odpowiada na dotyk: {e}") from e
+
     def tap(self, x, y):
-        self.shell("input", "tap", str(int(x)), str(int(y)))
+        self._touch("tap", int(x), int(y))
 
     def swipe(self, x1, y1, x2, y2, ms):
-        self.shell("input", "swipe", *(str(int(v)) for v in (x1, y1, x2, y2, ms)))
+        self._touch("swipe", *(int(v) for v in (x1, y1, x2, y2, ms)))
 
     def back(self):
         self.shell("input", "keyevent", "4")

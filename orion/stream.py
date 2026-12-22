@@ -6,6 +6,7 @@ from collections import deque
 
 import av
 import cv2
+import numpy as np
 
 from .vision import WIDTH
 
@@ -27,13 +28,25 @@ def pick(frames, now):
     return a, b, c, (tc - ta) / 2
 
 
+def decode_raw(data):
+    """Obraz z polecenia screencap bez -p: nagłówek (3 lub 4 liczby) i piksele RGBA."""
+    if len(data) < 12:
+        return None
+    w, h = (int(v) for v in np.frombuffer(data, "<u4", 2))
+    header = len(data) - w * h * 4
+    if header not in (12, 16):
+        return None
+    return cv2.cvtColor(np.frombuffer(data, np.uint8, offset=header).reshape(h, w, 4), cv2.COLOR_RGBA2BGR)
+
+
 class Stream:
-    """Wątek z nagrywaniem ekranu. dead = urządzenie tego nie potrafi, używaj zrzutów."""
+    """Wątek z podglądem ekranu: nagrywanie, a gdy się nie da, szybkie zrzuty. dead = nic z tego nie działa."""
 
     def __init__(self, adb, serial, size, pause=1.0, log=print):
         w, h = size
         self.height = round(h * WIDTH / w)
-        self.cmd = [adb, "-s", serial, "exec-out", "screenrecord", "--output-format=h264", "--bit-rate", "8000000"]
+        self.adb = [adb, "-s", serial, "exec-out"]
+        self.cmd = [*self.adb, "screenrecord", "--output-format=h264", "--bit-rate", "8000000"]
         self.pause, self.log = pause, log
         self.dead = False
         self._frames = deque(maxlen=12)
@@ -62,8 +75,35 @@ class Stream:
             if not got:
                 self._stop.wait(self.pause)
         if not self._stop.is_set():
-            self.log("Podgląd na żywo nie działa na tym urządzeniu. Gram na zrzutach, ale nie widzę pocisków.")
+            self._screenshots()
         self.dead = True
+
+    def _add(self, when, img):
+        if img.shape[:2] != (self.height, WIDTH):
+            img = cv2.resize(img, (WIDTH, self.height), interpolation=cv2.INTER_AREA)
+        self._frames.append((when, img))
+
+    def _screenshots(self):
+        """Surowe zrzuty jeden za drugim. Na emulatorach bywają dość szybkie, na telefonach rzadko."""
+        self.log("Nagrywanie ekranu nie działa na tym urządzeniu, próbuję szybkich zrzutów.")
+        warned, spent = False, deque(maxlen=20)
+        while not self._stop.is_set():
+            start = time.monotonic()
+            try:
+                p = subprocess.run([*self.adb, "screencap"], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+                img = decode_raw(p.stdout)
+            except (OSError, subprocess.TimeoutExpired):
+                img = None
+            if img is None:
+                break
+            self._add((start + time.monotonic()) / 2, img)
+            spent.append(time.monotonic() - start)
+            if len(spent) == 20 and not warned and sorted(spent)[10] > 0.16:
+                warned = True
+                self.log("Zrzuty są za wolne, więc nie widzę pocisków. Reszta działa.")
+            self._stop.wait(KEEP_EVERY - spent[-1])
+        if not self._stop.is_set():
+            self.log("Podgląd na żywo nie działa. Gram na zwykłych zrzutach i nie widzę pocisków.")
 
     def _record(self, cmd):
         codec = av.CodecContext.create("h264", "r")
@@ -85,9 +125,6 @@ class Stream:
                     if now - last < KEEP_EVERY:
                         continue
                     last = now
-                    img = f.to_ndarray(format="bgr24")
-                    if img.shape[:2] != (self.height, WIDTH):
-                        img = cv2.resize(img, (WIDTH, self.height), interpolation=cv2.INTER_AREA)
-                    self._frames.append((now, img))
+                    self._add(now, f.to_ndarray(format="bgr24"))
             p.kill()
         return count

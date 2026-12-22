@@ -6,7 +6,7 @@ import av
 import numpy as np
 import pytest
 
-from orion.stream import Stream, pick
+from orion.stream import Stream, decode_raw, pick
 
 
 def fake_adb(tmp_path, body):
@@ -49,7 +49,27 @@ def test_gives_up_when_device_cannot_record(tmp_path):
     logs = []
     s = Stream(fake_adb(tmp_path, "raise SystemExit(1)"), "x", (720, 1280), pause=0.01, log=logs.append)
     assert wait(lambda: s.dead)
-    assert s.frames() == [] and "pocisk" in logs[0]
+    assert s.frames() == [] and "nie widzę pocisków" in logs[-1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="skrypt zastępujący adb wymaga powłoki uniksowej")
+def test_uses_quick_screenshots_when_recording_is_not_supported(tmp_path):
+    adb = fake_adb(tmp_path, "import sys, struct\nif 'screenrecord' in sys.argv: raise SystemExit(1)\n"
+                             "sys.stdout.buffer.write(struct.pack('<4I', 72, 128, 1, 0) + bytes([10, 20, 30, 255]) * 9216)\n")
+    s = Stream(adb, "x", (72, 128), pause=0.01, log=lambda m: None)
+    try:
+        assert wait(lambda: len(s.frames()) >= 3)
+        img = s.frames()[-1][1]
+        assert img.shape == (1280, 720, 3) and tuple(img[5, 5]) == (30, 20, 10)
+    finally:
+        s.stop()
+
+
+@pytest.mark.parametrize("header", [3, 4])
+def test_decode_raw(header):
+    data = np.array([4, 2, 1, 0][:header], "<u4").tobytes() + bytes([1, 2, 3, 255]) * 8
+    assert decode_raw(data).shape == (2, 4, 3) and tuple(decode_raw(data)[0, 0]) == (3, 2, 1)
+    assert decode_raw(data[:-1]) is None and decode_raw(b"") is None
 
 
 def test_pick_takes_three_evenly_spaced_frames():

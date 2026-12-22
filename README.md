@@ -8,7 +8,7 @@ Działa przez ADB (zrzuty ekranu i dotyk). Nie modyfikuje gry ani jej plików.
 
 ## Czego potrzebujesz
 
-1. Komputera z Windows, macOS lub Linuxem i [Pythona](https://www.python.org/downloads/) 3.10–3.13.
+1. Komputera z Windows, macOS lub Linuxem i [Pythona](https://www.python.org/downloads/) 3.10–3.14.
 2. Archero 2 na jednym z urządzeń:
    - **emulator** (BlueStacks, LDPlayer, MuMu): włącz w ustawieniach *Android Debug Bridge (ADB)* i ustaw ekran pionowy, np. 1080x1920;
    - **telefon z Androidem**: włącz *Opcje programisty → Debugowanie USB*, podłącz kabel i potwierdź zgodę na ekranie.
@@ -25,9 +25,12 @@ Otwórz grę na zakładce **Campaign**, a potem:
 | Sprawdź połączenie | `start.bat check` | `./start.sh check` |
 | Podgląd bez klikania | `start.bat --dry-run` | `./start.sh --dry-run` |
 | Jedna gra na próbę | `start.bat --runs 1` | `./start.sh --runs 1` |
+| Jedna gra z nagraniem dla autora | `start.bat --runs 1 --record` | `./start.sh --runs 1 --record` |
 | Graj | `start.bat` | `./start.sh` |
 
 Pierwsze uruchomienie samo instaluje potrzebne biblioteki. Bota zatrzymuje `Ctrl+C`.
+
+`--record` zapisuje w folderze `debug/` film z tym, co bot widzi: wrogów (żółte ramki), pociski (czerwone strzałki = groźne) i swoje ruchy (zielona strzałka). Widać na nim też nazwę i ID gracza, jeśli pokazuje je gra.
 
 ## Jak gra
 
@@ -50,7 +53,7 @@ Wszystko jest w `config.yaml`: limity, kolejność umiejętności, zachowanie w 
 ## Ograniczenia
 
 - Nie ominie wszystkiego: nie widzi laserów, wybuchów pod nogami ani pocisków wystrzelonych tuż obok, a obraz i ruch mają opóźnienie.
-- Uniki wymagają podglądu na żywo (`fast_capture`). Jeśli urządzenie go nie obsługuje, bot o tym napisze i zagra bez omijania pocisków.
+- Uniki wymagają podglądu na żywo (`fast_capture`). Jeśli nagrywanie ekranu nie działa, bot próbuje szybkich zrzutów, a gdy i one są za wolne, pisze o tym i gra bez omijania pocisków.
 - Wroga widzi dopiero po pierwszym trafieniu, bo wtedy gra pokazuje jego pasek HP.
 - Rozpoznawanie sprawdzono na nagraniach z kampanii, nie na każdym rozdziale i urządzeniu.
 

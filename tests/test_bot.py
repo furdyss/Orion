@@ -126,6 +126,8 @@ def test_dodges_shot_seen_in_stream():
     dev.trio = (*[battle_frame([(360, 480 + 40 * i)]) for i in range(3)], 0.1)
     bot, _, _ = make([BATTLE] * 9, dev)
     bot.tick()
+    assert dev.calls == []  # po czytaniu napisów obraz jest nieaktualny, najpierw spójrz jeszcze raz
+    bot.tick()
     kind, x1, y1, x2, y2, ms = dev.calls[0]
     assert kind == "swipe" and abs(x2 - x1) > 50
 
@@ -138,12 +140,14 @@ def test_pause_icon_means_battle_when_text_is_unreadable():
     assert bot.in_battle
 
 
-def test_reads_screen_at_once_when_window_covers_battle():
+def test_reads_screen_when_window_covers_battle():
     dev = StreamingDevice()
     dev.trio = (*[battle_frame()] * 3, 0.1)
     bot, _, _ = make([BATTLE, SKILL], dev)
     bot.tick()
     dev.trio = (*[battle_frame(pause=False)] * 3, 0.1)
+    bot.tick()
+    assert not any(c[0] == "tap" for c in dev.calls)  # jedna klatka bez ikony to może być błysk
     bot.tick()
     assert dev.calls[-1][0] == "tap"
 
@@ -161,3 +165,34 @@ def test_plays_next_chapter_and_logs_waves():
     bot, _, logs = make([MENU, wave, end, MENU, BATTLE, end, MENU], runs=2)
     bot.run()
     assert bot.runs == 2 and "Fala 12" in logs
+
+
+def test_does_not_stop_to_read_while_battle_is_visible():
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([BATTLE], dev)  # drugie czytanie napisów rzuciłoby wyjątek
+    for _ in range(12):
+        bot.tick()
+
+
+def test_learns_touch_delay_of_device():
+    dev = StreamingDevice()
+    bot, _, _ = make([BATTLE] * 99, dev)
+    dev.trio = (*[battle_frame([(360, 480 + 40 * i)]) for i in range(3)], 0.1)
+    dev.swipe = lambda *a: bot.sleep(a[-1] / 1000)
+    before = bot.fighter.lag
+    for _ in range(8):
+        bot.tick()
+    assert bot.fighter.lag > before
+
+
+def test_records_what_bot_sees(tmp_path):
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([BATTLE], dev, tmp=tmp_path)
+    bot.record = True
+    for _ in range(6):
+        bot.tick()
+    bot.close()
+    video = cv2.VideoCapture(str(next(tmp_path.glob("gra-*.mp4"))))
+    assert video.read()[0]

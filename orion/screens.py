@@ -87,7 +87,8 @@ def _devil(texts, priority, patient):
 def _wave(texts):
     for t in texts:
         m = re.fullmatch(r"(\d{1,2})(\s*/\s*\d+)?", t.text.strip())
-        if m and abs(t.x - 0.5) < 0.08 and 0.1 < t.y < 0.17:
+        top = 0.1 if m and m.group(2) else 0.06  # wyżej ułamek to energia w menu
+        if m and abs(t.x - 0.5) < 0.08 and top < t.y < 0.17:
             return m.group(1)
     return ""
 

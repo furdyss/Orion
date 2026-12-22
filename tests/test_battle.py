@@ -76,3 +76,28 @@ def test_does_not_leave_boss_fight():
     f = Fighter(CFG)
     f.step(Bar(360, 900, 90), [], H, 6, boss=True)
     assert f.step(Bar(360, 900, 90), [], H, 6.5) is None
+
+
+def test_slow_device_looks_past_unavoidable_shot():
+    f, hero = Fighter(CFG), Bar(360, 900, 90)
+    f.lag = 0.5
+    unavoidable = Shot(360, 800, 0, 600, 15)
+    later = Shot(560, 945, -230, 0, 15)
+    move = f.step(hero, [], H, 0.1, shots=[unavoidable, later])
+    assert abs(move[1]) > 0.6
+
+
+def test_side_step_avoids_shots_passing_by():
+    hero = Bar(360, 900, 90)
+    for x, side in ((430, -1), (290, 1)):
+        passing = Shot(x, 700, 0, 400, 15)
+        f = Fighter(CFG)
+        for start in (1, -1):
+            f.side = start
+            f.last_move = 0
+            assert f.step(hero, [Bar(360, 250, 60)], H, 1.5, shots=[passing])[0] == side
+
+
+def test_stands_still_when_both_sides_are_dangerous():
+    shots = [Shot(x, 700, 0, 400, 15) for x in (290, 430)]
+    assert Fighter(CFG).step(Bar(360, 900, 90), [Bar(360, 250, 60)], H, 1.5, shots=shots) is None

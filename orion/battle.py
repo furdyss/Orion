@@ -3,11 +3,11 @@ import math
 
 import numpy as np
 
-from .motion import BODY, HORIZON, threats
+from .motion import BODY, HERO_R, HORIZON, threats
 from .vision import WIDTH
 
 SPEED = 350       # px/s bohatera przy szerokości WIDTH (zmierzone na nagraniach)
-LAG = 0.25        # tyle sekund mija od zrobienia obrazu do ruchu bohatera
+LAG = 0.25        # tyle sekund zwykle mija od zrobienia obrazu do ruchu bohatera
 BLOCKED_FOR = 1.5  # tak długo pamiętamy, że w danym kierunku jest ściana
 DIRECTIONS = [(math.cos(i * math.pi / 8), math.sin(i * math.pi / 8)) for i in range(16)]
 
@@ -22,6 +22,7 @@ class Fighter:
         self.last_move = now
         self.last = None      # ostatni ruch
         self.blocked = []     # (dx, dy, do kiedy)
+        self.lag = LAG        # bot poprawia to po zmierzeniu urządzenia
         self._reset_search()
 
     def step(self, hero, enemies, height, now, shots=(), velocity=(0.0, 0.0), moved=None, boss=False):
@@ -44,7 +45,7 @@ class Fighter:
             return self._escape(hero, enemies, shots, height, radius)
         if now - self.last_enemy > self.cfg["explore_after"]:
             return self._explore(hero, stuck)
-        return self._strafe(now, hero)
+        return self._strafe(now, hero, enemies, shots)
 
     def _check_wall(self, moved, now):
         self.blocked = [b for b in self.blocked if b[2] > now]
@@ -58,32 +59,44 @@ class Fighter:
 
     def _escape(self, hero, enemies, shots, height, radius):
         """Sprawdza 16 kierunków i wybiera ten, który omija pociski, wrogów i ściany."""
-        t = np.arange(0, HORIZON + LAG, 0.05)
-        run = np.clip(t - LAG, 0, self.cfg["dodge_ms"] / 1000) * SPEED
-        reach = radius * 0.6
+        ms = self.cfg["dodge_ms"]
 
         def score(d):
-            clear = 80.0
-            for s in shots:
-                gap = np.hypot(s.x + s.vx * t - hero.x - d[0] * run, s.y + s.vy * t - hero.y - BODY - d[1] * run)
-                clear = min(clear, float(gap.min()) - s.r)
-            x, y = hero.x + d[0] * reach, hero.y + d[1] * reach
+            x, y = hero.x + d[0] * radius * 0.6, hero.y + d[1] * radius * 0.6
             far = min([radius * 1.5] + [math.hypot(e.x - x, e.y - y) for e in enemies])
             wall = min(x - 0.1 * WIDTH, 0.9 * WIDTH - x, y - 0.2 * height, 0.72 * height - y)
-            hit_wall = any(d[0] * bx + d[1] * by > 0.7 for bx, by, _ in self.blocked)
-            return 4 * clear + far + 3 * min(0, wall) - 400 * hit_wall
+            return 4 * self._clearance(hero, d, ms, shots) + far + 3 * min(0, wall) - 400 * self._is_blocked(d)
 
-        return (*max(DIRECTIONS, key=score), self.cfg["dodge_ms"])
+        return (*max(DIRECTIONS, key=score), ms)
 
-    def _strafe(self, now, hero=None):
+    def _clearance(self, hero, d, ms, shots):
+        """Najmniejszy odstęp od pocisków (do 80 px), jeśli bohater ruszy w kierunku d na ms milisekund."""
+        t = np.arange(self.lag, HORIZON + self.lag, 0.05)  # co trafi wcześniej, tego i tak nie ominie
+        run = np.clip(t - self.lag, 0, ms / 1000) * SPEED
+        clear = 80.0
+        for s in shots:
+            gap = np.hypot(s.x + s.vx * t - hero.x - d[0] * run, s.y + s.vy * t - hero.y - BODY - d[1] * run)
+            clear = min(clear, float(gap.min()) - s.r)
+        return clear
+
+    def _is_blocked(self, d):
+        return any(d[0] * x + d[1] * y > 0.7 for x, y, _ in self.blocked)
+
+    def _strafe(self, now, hero=None, enemies=(), shots=()):
+        """Krok w bok co jakiś czas, żeby nie być łatwym celem. Tylko w bezpieczną stronę."""
         if now - self.last_move < self.cfg["stand_seconds"]:
             return None
-        self.side = -self.side
-        if hero is not None and hero.x < 0.25 * WIDTH:
-            self.side = 1
-        elif hero is not None and hero.x > 0.75 * WIDTH:
-            self.side = -1
-        return self.side, 0.0, self.cfg["strafe_ms"]
+        ms = self.cfg["strafe_ms"]
+        for side in (-self.side, self.side):
+            if hero is not None:
+                x = hero.x + side * SPEED * ms / 1000
+                near_enemy = any(math.hypot(e.x - x, e.y - hero.y) < self.cfg["danger_radius"] * WIDTH for e in enemies)
+                if (not 0.15 * WIDTH < x < 0.85 * WIDTH or near_enemy or self._is_blocked((side, 0))
+                        or self._clearance(hero, (side, 0), ms, shots) < HERO_R):
+                    continue
+            self.side = side
+            return side, 0.0, ms
+        return None
 
     # --- pusta arena: dojdź do drzwi albo do postaci, która czeka na środku ---
 

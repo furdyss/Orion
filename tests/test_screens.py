@@ -101,3 +101,8 @@ def test_boss_wave_without_level_is_battle():
     a = decide([T("50", 0.53, 0.14), T("3008", 0.9, 0.1)], PRIO)
     assert (a.kind, a.note) == ("battle", "50")
     assert decide([T("Boss incoming", 0.5, 0.4)], PRIO).kind == "battle"
+
+
+def test_wave_number_higher_on_short_screens():
+    assert decide([T("50", 0.53, 0.084)], PRIO).kind == "battle"
+    assert decide([T("26/30", 0.5, 0.07)], PRIO).kind == "unknown"  # energia w menu
