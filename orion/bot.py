@@ -59,7 +59,7 @@ class Bot:
                 self.errors = 0
             except DeviceError as e:
                 self.errors += 1
-                self.log(f"Błąd połączenia ({self.errors}/5): {e}")
+                self.log(f"Błąd ({self.errors}/5): {e}")
                 if self.errors >= 5:
                     reason = str(e)
                 self.sleep(2)

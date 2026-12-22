@@ -8,7 +8,7 @@ Działa przez ADB (zrzuty ekranu i dotyk). Nie modyfikuje gry ani jej plików.
 
 ## Czego potrzebujesz
 
-1. Komputera z Windows, macOS lub Linuxem i [Pythona](https://www.python.org/downloads/) 3.10–3.14.
+1. Komputera z Windows, macOS lub Linuxem i [Pythona](https://www.python.org/downloads/) **3.13** (działa też 3.10–3.14, ale nie 3.15, bo brakuje do niego bibliotek).
 2. Archero 2 na jednym z urządzeń:
    - **emulator** (BlueStacks, LDPlayer, MuMu): włącz w ustawieniach *Android Debug Bridge (ADB)* i ustaw ekran pionowy, np. 1080x1920;
    - **telefon z Androidem**: włącz *Opcje programisty → Debugowanie USB*, podłącz kabel i potwierdź zgodę na ekranie.
@@ -53,6 +53,7 @@ Wszystko jest w `config.yaml`: limity, kolejność umiejętności, zachowanie w 
 ## Ograniczenia
 
 - Nie ominie wszystkiego: nie widzi laserów, wybuchów pod nogami ani pocisków wystrzelonych tuż obok, a obraz i ruch mają opóźnienie.
+- Na niektórych telefonach (np. Xiaomi) trzeba w Opcjach programisty włączyć także *Debugowanie USB (Ustawienia zabezpieczeń)*. Bez tego telefon odrzuca dotyk.
 - Uniki wymagają podglądu na żywo (`fast_capture`). Jeśli nagrywanie ekranu nie działa, bot próbuje szybkich zrzutów, a gdy i one są za wolne, pisze o tym i gra bez omijania pocisków.
 - Wroga widzi dopiero po pierwszym trafieniu, bo wtedy gra pokazuje jego pasek HP.
 - Rozpoznawanie sprawdzono na nagraniach z kampanii, nie na każdym rozdziale i urządzeniu.
