@@ -23,6 +23,7 @@ class Device:
     def __init__(self, serial=None, adb=None):
         self.adb = adb or _adb_path()
         self.width = self.height = 0  # rozmiar ostatniego zrzutu
+        self.stream = None
         if serial and ":" in serial:
             self._raw("connect", serial)
         self.serial = serial or self._find()
@@ -68,6 +69,24 @@ class Device:
             raise DeviceError("Nie udało się pobrać obrazu z ekranu.")
         self.height, self.width = img.shape[:2]
         return img
+
+    def start_stream(self):
+        """Włącza podgląd na żywo. Wymaga wcześniejszego zrzutu, bo z niego zna rozmiar ekranu."""
+        from .stream import Stream
+
+        self.stream = Stream(self.adb, self.serial, (self.width, self.height))
+
+    def stop_stream(self):
+        if self.stream:
+            self.stream.stop()
+
+    def recent(self, now):
+        """Trzy ostatnie klatki (a, b, c, dt) z podglądu na żywo albo None."""
+        if self.stream is None:
+            return None
+        from .stream import pick
+
+        return pick(self.stream.frames(), now)
 
     def tap(self, x, y):
         self.shell("input", "tap", str(int(x)), str(int(y)))

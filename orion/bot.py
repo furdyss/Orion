@@ -6,13 +6,23 @@ import cv2
 
 from .battle import Fighter
 from .device import DeviceError
-from .screens import decide
-from .vision import find_bars, normalize
+from .motion import camera_shift, find_shots
+from .screens import Action, decide
+from .vision import WIDTH, boss_alive, find_bars, has_pause, normalize
 
 OCR_EVERY = 3.0       # w walce czytaj napisy co tyle sekund
 UNKNOWN_BACK = 8.0    # nieznany ekran: po tylu sekundach naciśnij Wstecz
 UNKNOWN_LIMIT = 10    # po tylu nieudanych próbach zakończ
 START_LIMIT = 4
+WAIT_LIMIT = 6.0      # tyle sekund czekaj na koniec animacji, potem klikaj mimo wszystko
+
+
+def _walked(frame1, hero1, frame2, hero2):
+    """O ile px bohater przeszedł po podłodze, po odjęciu ruchu kamery."""
+    if frame1.shape != frame2.shape:
+        return None
+    shift = camera_shift(frame1, frame2)
+    return shift and (hero2.x - hero1.x - shift[0], hero2.y - hero1.y - shift[1])
 
 
 class Bot:
@@ -27,7 +37,11 @@ class Bot:
         self.in_battle = self.pending_start = False
         self.runs = self.start_taps = self.backs = self.errors = 0
         self.last_ocr = self.last_app_check = float("-inf")
-        self.unknown_since = None
+        self.unknown_since = self.wait_since = None
+        self.pause_seen = False
+        self.trio = None      # trzy ostatnie klatki z podglądu na żywo
+        self.before = None    # (klatka, bohater) sprzed ostatniego ruchu
+        self.wave = ""
 
     def run(self):
         reason = None
@@ -54,14 +68,23 @@ class Bot:
             if not self._ensure_game():
                 return None
 
-        frame = normalize(self.dev.screenshot())
+        self.trio = self.dev.recent(now)
+        frame = self.trio[2] if self.trio else normalize(self.dev.screenshot())
         hero, enemies = find_bars(frame)
-        if self.in_battle and hero and now - self.last_ocr < OCR_EVERY:
+        pause = has_pause(frame)
+        self.pause_seen |= pause
+        covered = self.pause_seen and not pause  # okno albo efekt zasłania ekran walki
+        if self.in_battle and hero and not covered and now - self.last_ocr < OCR_EVERY:
             self._fight(hero, enemies, frame, now)
             return None
 
         self.last_ocr = now
-        action = decide(self.reader.read(frame), self.cfg["skills"])
+        patient = self.wait_since is None or now - self.wait_since < WAIT_LIMIT
+        action = decide(self.reader.read(frame), self.cfg["skills"], patient)
+        if action.kind == "unknown" and pause:
+            action = Action("battle")
+        if action.kind != "wait":
+            self.wait_since = None
         if action.kind != "unknown":
             self.unknown_since, self.backs = None, 0
         return getattr(self, f"_on_{action.kind}")(action, hero, enemies, frame, now)
@@ -76,12 +99,20 @@ class Bot:
                 self.runs += 1
                 self.log(f"Gra nr {self.runs}")
             self.pending_start, self.start_taps = False, 0
+        if action.note and action.note != self.wave:
+            self.wave = action.note
+            self.log(f"Fala {self.wave}")
         self._fight(hero, enemies, frame, now)
 
     def _on_tap(self, action, *_):
         self.log(f"Klikam: {action.note}")
         self._tap(action)
         self.sleep(1.0)
+
+    def _on_wait(self, action, hero, enemies, frame, now):
+        if self.wait_since is None:
+            self.wait_since = now
+        self.sleep(0.4)
 
     def _on_back(self, action, *_):
         self.log(action.note)
@@ -145,7 +176,8 @@ class Bot:
         return False
 
     def _fight(self, hero, enemies, frame, now):
-        move = self.fighter.step(hero, enemies, frame.shape[0], now)
+        move = self.fighter.step(hero, enemies, frame.shape[0], now, *self._motion(hero, frame), boss_alive(frame))
+        self.before = (frame, hero) if move else None
         if move is None:
             self.sleep(0.05)
             return
@@ -158,6 +190,22 @@ class Bot:
             self.sleep(0.3)
         else:
             self.dev.swipe(jx * w, jy * h, jx * w + dx * r, jy * h + dy * r, ms)
+
+    def _motion(self, hero, frame):
+        """(pociski, prędkość bohatera, jego przesunięcie od ostatniego ruchu)"""
+        shots, velocity, moved = [], (0.0, 0.0), None
+        if hero and self.before and self.before[1]:
+            moved = _walked(*self.before, frame, hero)
+        if hero and self.trio:
+            a, b, c, dt = self.trio
+            jx, jy = self.cfg["battle"]["joystick"]
+            joystick = (jx * WIDTH, jy * c.shape[0], 1.6 * self.cfg["battle"]["joystick_radius"] * WIDTH)
+            shots = find_shots(a, b, c, dt, hero, joystick)
+            earlier = find_bars(b)[0] if shots else None
+            step = _walked(b, earlier, c, hero) if earlier else None
+            if step:
+                velocity = step[0] / dt, step[1] / dt
+        return shots, velocity, moved
 
     def _tap(self, action):
         if not self.dry:

@@ -1,7 +1,15 @@
-"""Decyzje w walce: stój i strzelaj, uciekaj od bliskich wrogów, szukaj wyjścia."""
+"""Decyzje w walce: omijaj pociski, uciekaj od bliskich wrogów, stój i strzelaj, szukaj przejścia."""
 import math
 
+import numpy as np
+
+from .motion import BODY, HORIZON, threats
 from .vision import WIDTH
+
+SPEED = 350       # px/s bohatera przy szerokości WIDTH (zmierzone na nagraniach)
+LAG = 0.25        # tyle sekund mija od zrobienia obrazu do ruchu bohatera
+BLOCKED_FOR = 1.5  # tak długo pamiętamy, że w danym kierunku jest ściana
+DIRECTIONS = [(math.cos(i * math.pi / 8), math.sin(i * math.pi / 8)) for i in range(16)]
 
 
 class Fighter:
@@ -12,43 +20,64 @@ class Fighter:
         self.side = 1
         self.last_enemy = now
         self.last_move = now
-        self.explored = 0
-        self.prev_hero = None
+        self.last = None      # ostatni ruch
+        self.blocked = []     # (dx, dy, do kiedy)
+        self._reset_search()
 
-    def step(self, hero, enemies, height, now):
-        if enemies:
+    def step(self, hero, enemies, height, now, shots=(), velocity=(0.0, 0.0), moved=None, boss=False):
+        """moved = o ile px bohater naprawdę się przesunął od ostatniego ruchu (None = nie wiadomo)."""
+        stuck = self._check_wall(moved, now)
+        if enemies or boss:
             self.last_enemy = now
-            self.explored = 0
+            self._reset_search()
+        self.last = self._choose(hero, enemies, height, now, shots, velocity, stuck)
+        if self.last:
+            self.last_move = now
+        return self.last
+
+    def _choose(self, hero, enemies, height, now, shots, velocity, stuck):
         if hero is None:
             # Bohatera zasłaniają efekty: ruszaj się na przemian, żeby nie stać w ogniu.
             return self._strafe(now)
-
         radius = self.cfg["danger_radius"] * WIDTH
-        near = [e for e in enemies if math.hypot(e.x - hero.x, e.y - hero.y) < radius]
-        if near:
-            self.last_move = now
-            return self._flee(hero, near, height, radius)
+        if threats(shots, hero, velocity) or any(math.hypot(e.x - hero.x, e.y - hero.y) < radius for e in enemies):
+            return self._escape(hero, enemies, shots, height, radius)
         if now - self.last_enemy > self.cfg["explore_after"]:
-            return self._explore(hero, now)
+            return self._explore(hero, stuck)
         return self._strafe(now, hero)
 
-    def _flee(self, hero, near, height, radius):
-        """Z 16 kierunków wybiera ten, który najbardziej oddala od wrogów i nie wpycha w ścianę."""
+    def _check_wall(self, moved, now):
+        self.blocked = [b for b in self.blocked if b[2] > now]
+        if self.last is None or moved is None:
+            return False
+        dx, dy, ms = self.last
+        stuck = math.hypot(*moved) < 0.3 * SPEED * ms / 1000
+        if stuck:
+            self.blocked.append((dx, dy, now + BLOCKED_FOR))
+        return stuck
+
+    def _escape(self, hero, enemies, shots, height, radius):
+        """Sprawdza 16 kierunków i wybiera ten, który omija pociski, wrogów i ściany."""
+        t = np.arange(0, HORIZON + LAG, 0.05)
+        run = np.clip(t - LAG, 0, self.cfg["dodge_ms"] / 1000) * SPEED
         reach = radius * 0.6
 
-        def score(a):
-            x, y = hero.x + math.cos(a) * reach, hero.y + math.sin(a) * reach
-            gap = min(math.hypot(e.x - x, e.y - y) for e in near)
+        def score(d):
+            clear = 80.0
+            for s in shots:
+                gap = np.hypot(s.x + s.vx * t - hero.x - d[0] * run, s.y + s.vy * t - hero.y - BODY - d[1] * run)
+                clear = min(clear, float(gap.min()) - s.r)
+            x, y = hero.x + d[0] * reach, hero.y + d[1] * reach
+            far = min([radius * 1.5] + [math.hypot(e.x - x, e.y - y) for e in enemies])
             wall = min(x - 0.1 * WIDTH, 0.9 * WIDTH - x, y - 0.2 * height, 0.72 * height - y)
-            return gap + 3 * min(0, wall)
+            hit_wall = any(d[0] * bx + d[1] * by > 0.7 for bx, by, _ in self.blocked)
+            return 4 * clear + far + 3 * min(0, wall) - 400 * hit_wall
 
-        a = max((i * math.pi / 8 for i in range(16)), key=score)
-        return math.cos(a), math.sin(a), self.cfg["dodge_ms"]
+        return (*max(DIRECTIONS, key=score), self.cfg["dodge_ms"])
 
     def _strafe(self, now, hero=None):
         if now - self.last_move < self.cfg["stand_seconds"]:
             return None
-        self.last_move = now
         self.side = -self.side
         if hero is not None and hero.x < 0.25 * WIDTH:
             self.side = 1
@@ -56,12 +85,33 @@ class Fighter:
             self.side = -1
         return self.side, 0.0, self.cfg["strafe_ms"]
 
-    def _explore(self, hero, now):
-        """Najpierw w górę (tam są przejścia); gdy bohater utknął, obejdź przeszkodę bokiem."""
-        stuck = self.prev_hero and math.hypot(hero.x - self.prev_hero.x, hero.y - self.prev_hero.y) < 12
-        self.prev_hero = hero
-        self.last_move = now
-        self.explored = self.explored + 1 if stuck else 0
-        moves = [(0, -1), (0.7, -0.7), (-1, 0), (-0.7, -0.7), (1, 0), (0, 1)]
-        dx, dy = moves[self.explored % len(moves)]
-        return dx, dy, 700
+    # --- pusta arena: dojdź do drzwi albo do postaci, która czeka na środku ---
+
+    def _reset_search(self):
+        self.heading = -1     # najpierw w górę
+        self.walked = 0       # kroki w obecnym kierunku
+        self.detours = 0
+        self.sidestep = False
+
+    def _explore(self, hero, stuck):
+        """Drzwi i postacie są na środkowej linii: idź nią w górę, a gdy się nie da, w dół."""
+        if self.sidestep:
+            self.sidestep = False
+        elif stuck:
+            self.detours += 1
+            if self.detours <= 2:  # obejdź przeszkodę: najpierw z prawej, potem z lewej
+                self.sidestep = True
+                return (1.0, 0.0, 350) if self.detours == 1 else (-1.0, 0.0, 700)
+            self._turn()
+        elif self.last and self.last[1]:
+            self.detours = 0
+        off = hero.x - WIDTH / 2
+        if not self.detours and abs(off) > 0.06 * WIDTH:
+            return -math.copysign(1.0, off), 0.0, int(min(900, abs(off) / SPEED * 1000))
+        self.walked += 1
+        if self.walked > 12:
+            self._turn()
+        return 0, self.heading, 600
+
+    def _turn(self):
+        self.heading, self.walked, self.detours = -self.heading, 0, 0

@@ -10,13 +10,13 @@ PRICE = re.compile(r"(?:[$€£]|\bzł|\bpln|\busd|\beur)\s?\d|\d\s?(?:zł|pln|u
 MONEY = re.compile(r"\b(purchase|buy|refill|not enough|insufficient)\b", re.I)
 DECLINE = ("give up", "no thanks", "no, thanks", "decline", "refuse", "reject", "cancel", "leave")
 SAFE_BUTTONS = ("continue", "claim", "collect", "skip", "got it")
-RESULT = re.compile(r"\b(victory|defeat|defeated|game over|stage clear|battle ended|chapter cleared)\b", re.I)
+RESULT = re.compile(r"\b(victory|defeat|defeated|game over|challenge has|stage clear|battle ended|chapter cleared)\b", re.I)
 TAP_HINT = re.compile(r"\b(tap|click|touch)\b.*\b(close|continue|claim|anywhere|exit|screen|skip)\b", re.I)
 
 
 @dataclass(frozen=True)
 class Action:
-    kind: str  # tap | back | start | no_energy | battle | unknown
+    kind: str  # tap | back | start | no_energy | battle | wait | unknown
     x: float = 0.0
     y: float = 0.0
     note: str = ""
@@ -73,11 +73,34 @@ def _cost(texts, start):
     return 5
 
 
-def decide(texts, priority):
+def _devil(texts, priority, patient):
+    """Umowa z diabłem kosztuje maksymalne HP, więc podpisujemy tylko dla umiejętności z listy."""
+    sign, reject = _exact(texts, ["Sign"]), _exact(texts, ["Reject"])
+    if not (sign and reject):
+        return Action("wait", note="diabeł") if patient else None
+    wanted = [t for t in texts if 0.36 < t.y < 0.45 and rank_skill(t.text, priority) is not None]
+    if wanted:
+        return Action("tap", sign.x, sign.y, f"umowa z diabłem: {wanted[0].text}")
+    return Action("tap", reject.x, reject.y, "odmawiam diabłu")
+
+
+def _wave(texts):
+    for t in texts:
+        m = re.fullmatch(r"(\d{1,2})(\s*/\s*\d+)?", t.text.strip())
+        if m and abs(t.x - 0.5) < 0.08 and 0.1 < t.y < 0.17:
+            return m.group(1)
+    return ""
+
+
+def decide(texts, priority, patient=True):
+    """patient=True: czekaj, aż skończy się animacja i pojawią się wszystkie napisy."""
     joined = " | ".join(t.text for t in texts)
 
     cards = _cards(texts)
     if cards:
+        if patient and not all(name for name, _, _ in cards):
+            return Action("wait", note="karty")
+
         def key(card):
             rank = rank_skill(card[0], priority)
             return (rank is None, rank if rank is not None else -card[1])
@@ -87,6 +110,11 @@ def decide(texts, priority):
 
     if PRICE.search(joined) or MONEY.search(joined):
         return Action("back", note="ekran zakupu - cofam")
+
+    if re.search(r"\bdevil\b", joined, re.I):
+        action = _devil(texts, priority, patient)
+        if action:
+            return action
 
     if re.search(r"\b(revive|quit|exit the game)\b", joined, re.I):
         no = _exact(texts, DECLINE)
@@ -99,6 +127,9 @@ def decide(texts, priority):
             return Action("no_energy", note=f"energia {energy}, potrzeba {cost}")
         return Action("start", start.x, start.y, "start kampanii")
 
+    if start and re.search(r"\broulette\b", joined, re.I):
+        return Action("tap", start.x, start.y, "ruletka")
+
     hint = next((t for t in texts if TAP_HINT.search(t.text)), None)
     if hint:
         return Action("tap", hint.x, hint.y, hint.text)
@@ -110,8 +141,11 @@ def decide(texts, priority):
     if RESULT.search(joined):
         return Action("tap", 0.5, 0.93, "koniec rozgrywki")
 
+    wave = _wave(texts)
     if any(re.match(r"lv\W?\s*(\d+|max)", t.text, re.I) and abs(t.x - 0.5) < 0.1 and t.y < 0.16 for t in texts):
-        return Action("battle")
+        return Action("battle", note=wave)
+    if wave or re.search(r"\bincoming\b", joined, re.I):
+        return Action("battle", note=wave)  # przy bossie nie ma napisu Lv
 
     if _exact(texts, ["Blacksmith"]):
         return Action("tap", 0.5, 0.95, "zakładka kampanii")

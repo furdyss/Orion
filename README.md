@@ -29,6 +29,13 @@ Otwórz grę na zakładce **Campaign**, a potem:
 
 Pierwsze uruchomienie samo instaluje potrzebne biblioteki. Bota zatrzymuje `Ctrl+C`.
 
+## Jak gra
+
+- **Omija pociski.** Ogląda ekran na żywo, liczy tor lotu jasnych obiektów i gdy któryś leci w bohatera, wybiera kierunek, który omija pociski, wrogów i ściany.
+- **Przechodzi dalej sam.** Gdy arena jest pusta, idzie środkiem do drzwi albo do czekającej postaci (Walkiria, anioł, ruletka), najpierw w górę, potem w dół, i obchodzi przeszkody.
+- **Zaczyna kolejny rozdział.** Po ukończeniu rozdziału gra sama ustawia następny, a bot klika Start.
+- **Diabeł:** podpisuje umowę tylko dla umiejętności z listy w `config.yaml`, bo kosztuje ona maksymalne HP.
+
 ## Ustawienia
 
 Wszystko jest w `config.yaml`: limity, kolejność umiejętności, zachowanie w walce.
@@ -42,8 +49,10 @@ Wszystko jest w `config.yaml`: limity, kolejność umiejętności, zachowanie w 
 
 ## Ograniczenia
 
-- Unika bliskich wrogów, ale nie rozpoznaje pocisków.
+- Nie ominie wszystkiego: nie widzi laserów, wybuchów pod nogami ani pocisków wystrzelonych tuż obok, a obraz i ruch mają opóźnienie.
+- Uniki wymagają podglądu na żywo (`fast_capture`). Jeśli urządzenie go nie obsługuje, bot o tym napisze i zagra bez omijania pocisków.
 - Wroga widzi dopiero po pierwszym trafieniu, bo wtedy gra pokazuje jego pasek HP.
+- Rozpoznawanie sprawdzono na nagraniach z kampanii, nie na każdym rozdziale i urządzeniu.
 
 ## Testy
 

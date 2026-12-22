@@ -3,6 +3,8 @@
 package: com.xq.archeroii   # nazwa aplikacji Archero 2 na Androidzie
 serial: null                # np. "127.0.0.1:5555"; null = wykryj automatycznie
 
+fast_capture: true          # podgląd na żywo; bez niego bot nie widzi pocisków
+
 limits:
   max_runs: 0          # ile rozgrywek zagrać (0 = bez limitu)
   max_minutes: 120     # po ilu minutach zakończyć (0 = bez limitu)
@@ -15,7 +17,7 @@ battle:
   dodge_ms: 380            # długość jednego uniku
   stand_seconds: 1.3       # jak długo stać i strzelać między krokami w bok
   strafe_ms: 220           # długość kroku w bok
-  explore_after: 5.0       # po ilu sekundach bez wrogów ruszyć na zwiady
+  explore_after: 2.5       # po ilu sekundach bez wrogów iść do przejścia lub postaci
 
 # Umiejętności od najlepszej. Nazwy muszą być takie jak w grze (po angielsku).
 # Gdy żadnej nie ma na liście, wygrywa karta o najwyższej rzadkości.

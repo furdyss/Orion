@@ -64,3 +64,40 @@ def test_pause_continues():
 @pytest.mark.parametrize("lv", ["Lv.8", "Lv.Max"])
 def test_battle(lv):
     assert decide([T(lv, 0.5, 0.1), T("3535", 0.9, 0.11)], PRIO).kind == "battle"
+
+
+def test_waits_until_card_names_appear():
+    texts = [T("Rare", 0.18, 0.363), T("Epic", 0.5, 0.363), T("Rare", 0.82, 0.363), T("Multishot", 0.5, 0.395)]
+    assert decide(texts, PRIO).kind == "wait"
+    assert decide(texts, PRIO, patient=False).kind == "tap"
+
+
+def test_spins_roulette():
+    a = decide([T("Lv.1", 0.5, 0.1), T("Roulette", 0.5, 0.2), T("Start", 0.5, 0.78)], PRIO)
+    assert (a.kind, a.y) == ("tap", 0.78)
+
+
+def devil(skill, buttons=True):
+    out = [T("Lv.4", 0.5, 0.1), T("You've met a devil!", 0.5, 0.2), T("Lose 588 Max HP", 0.5, 0.65),
+           T("Epic", 0.5, 0.35), T(skill, 0.5, 0.39)]
+    return out + [T("Reject", 0.33, 0.75), T("Sign", 0.63, 0.75)] * buttons
+
+
+def test_devil_deal_only_for_wanted_skill():
+    assert decide(devil("Multishot"), PRIO).x == 0.63
+    assert decide(devil("Revive"), PRIO).x == 0.33
+
+
+def test_devil_waits_for_buttons():
+    assert decide(devil("Multishot", buttons=False), PRIO).kind == "wait"
+
+
+def test_result_screen_wins_over_battle_hud():
+    a = decide([T("Lv.9", 0.5, 0.1), T("Challenge has ended", 0.5, 0.2), T("Waves 50", 0.5, 0.4)], PRIO)
+    assert (a.kind, a.y) == ("tap", 0.93)
+
+
+def test_boss_wave_without_level_is_battle():
+    a = decide([T("50", 0.53, 0.14), T("3008", 0.9, 0.1)], PRIO)
+    assert (a.kind, a.note) == ("battle", "50")
+    assert decide([T("Boss incoming", 0.5, 0.4)], PRIO).kind == "battle"

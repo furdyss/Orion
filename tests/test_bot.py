@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 import yaml
 from pathlib import Path
@@ -17,6 +18,9 @@ class FakeDevice:
 
     def __init__(self, app="com.xq.archeroii"):
         self.app, self.calls = app, []
+
+    def recent(self, now):
+        return None
 
     def screenshot(self):
         return np.zeros((self.height, self.width, 3), np.uint8)
@@ -91,3 +95,69 @@ def test_gives_up_on_unknown_screen(tmp_path):
     bot, dev, logs = make([[]] * 500, tmp=tmp_path)
     bot.run()
     assert "nie rozpoznaję" in logs[-1] and dev.calls.count(("back",)) == 10
+
+
+FLOOR = cv2.resize(np.random.default_rng(3).integers(60, 110, (98, 45, 3), np.uint8), (720, 1560),
+                   interpolation=cv2.INTER_NEAREST)
+
+
+def battle_frame(balls=(), pause=True, hero_y=900):
+    img = FLOOR.copy()
+    for x in (27, 52) if pause else ():
+        cv2.rectangle(img, (x, 140), (x + 16, 178), (255, 255, 255), -1)
+    cv2.rectangle(img, (315, hero_y), (405, hero_y + 14), (25, 25, 25), -1)
+    cv2.rectangle(img, (317, hero_y + 2), (403, hero_y + 12), (40, 235, 50), -1)
+    for x, y in balls:
+        cv2.circle(img, (x, y), 16, (255, 120, 255), -1)
+        cv2.circle(img, (x, y), 7, (255, 255, 255), -1)
+    return img
+
+
+class StreamingDevice(FakeDevice):
+    width, height = 720, 1560
+    trio = None
+
+    def recent(self, now):
+        return self.trio
+
+
+def test_dodges_shot_seen_in_stream():
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame([(360, 480 + 40 * i)]) for i in range(3)], 0.1)
+    bot, _, _ = make([BATTLE] * 9, dev)
+    bot.tick()
+    kind, x1, y1, x2, y2, ms = dev.calls[0]
+    assert kind == "swipe" and abs(x2 - x1) > 50
+
+
+def test_pause_icon_means_battle_when_text_is_unreadable():
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([[]] * 9, dev)
+    bot.tick()
+    assert bot.in_battle
+
+
+def test_reads_screen_at_once_when_window_covers_battle():
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([BATTLE, SKILL], dev)
+    bot.tick()
+    dev.trio = (*[battle_frame(pause=False)] * 3, 0.1)
+    bot.tick()
+    assert dev.calls[-1][0] == "tap"
+
+
+def test_picks_card_even_if_names_stay_unreadable():
+    bot, dev, _ = make([[T("Rare", 0.2, 0.36), T("Epic", 0.5, 0.36)]] * 99)
+    for _ in range(20):
+        bot.tick()
+    assert any(c[0] == "tap" for c in dev.calls)
+
+
+def test_plays_next_chapter_and_logs_waves():
+    wave = [T("Lv.3", 0.5, 0.1), T("12", 0.53, 0.14)]
+    end = [T("Challenge has ended", 0.5, 0.2)]
+    bot, _, logs = make([MENU, wave, end, MENU, BATTLE, end, MENU], runs=2)
+    bot.run()
+    assert bot.runs == 2 and "Fala 12" in logs

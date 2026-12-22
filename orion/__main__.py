@@ -62,9 +62,13 @@ def main():
     bot = Bot(dev, Reader(), cfg, dry_run=a.dry_run, debug_dir=ROOT / "debug")
     print("Gram. Zatrzymanie: Ctrl+C.")
     try:
+        if cfg.get("fast_capture", True):
+            dev.start_stream()
         bot.run()
     except KeyboardInterrupt:
         print(f"\nZatrzymano. Rozegrane gry: {bot.runs}.")
+    finally:
+        dev.stop_stream()
     return 0
 
 
