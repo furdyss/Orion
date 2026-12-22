@@ -1,0 +1,174 @@
+"""Pętla główna: zrzut ekranu -> rozpoznanie -> ruch."""
+import time
+from pathlib import Path
+
+import cv2
+
+from .battle import Fighter
+from .device import DeviceError
+from .screens import decide
+from .vision import find_bars, normalize
+
+OCR_EVERY = 3.0       # w walce czytaj napisy co tyle sekund
+UNKNOWN_BACK = 8.0    # nieznany ekran: po tylu sekundach naciśnij Wstecz
+UNKNOWN_LIMIT = 10    # po tylu nieudanych próbach zakończ
+START_LIMIT = 4
+
+
+class Bot:
+    def __init__(self, device, reader, cfg, dry_run=False, clock=time.monotonic, sleep=time.sleep,
+                 log=print, debug_dir="debug"):
+        self.dev, self.reader, self.cfg = device, reader, cfg
+        self.dry, self.clock, self.sleep, self.log = dry_run, clock, sleep, log
+        self.debug_dir = Path(debug_dir)
+        now = clock()
+        self.started = now
+        self.fighter = Fighter(cfg["battle"], now)
+        self.in_battle = self.pending_start = False
+        self.runs = self.start_taps = self.backs = self.errors = 0
+        self.last_ocr = self.last_app_check = float("-inf")
+        self.unknown_since = None
+
+    def run(self):
+        reason = None
+        while reason is None:
+            try:
+                reason = self.tick()
+                self.errors = 0
+            except DeviceError as e:
+                self.errors += 1
+                self.log(f"Błąd połączenia ({self.errors}/5): {e}")
+                if self.errors >= 5:
+                    reason = "utracono połączenie z urządzeniem"
+                self.sleep(2)
+        self.log(f"Koniec: {reason}. Rozegrane gry: {self.runs}.")
+
+    def tick(self):
+        """Jeden krok. Zwraca powód zakończenia albo None."""
+        now = self.clock()
+        limit = self.cfg["limits"]["max_minutes"]
+        if limit and now - self.started > limit * 60:
+            return "minął limit czasu"
+        if now - self.last_app_check > 10:
+            self.last_app_check = now
+            if not self._ensure_game():
+                return None
+
+        frame = normalize(self.dev.screenshot())
+        hero, enemies = find_bars(frame)
+        if self.in_battle and hero and now - self.last_ocr < OCR_EVERY:
+            self._fight(hero, enemies, frame, now)
+            return None
+
+        self.last_ocr = now
+        action = decide(self.reader.read(frame), self.cfg["skills"])
+        if action.kind != "unknown":
+            self.unknown_since, self.backs = None, 0
+        return getattr(self, f"_on_{action.kind}")(action, hero, enemies, frame, now)
+
+    # --- reakcje na ekrany ---
+
+    def _on_battle(self, action, hero, enemies, frame, now):
+        if not self.in_battle:
+            self.in_battle = True
+            self.fighter = Fighter(self.cfg["battle"], now)
+            if self.pending_start:
+                self.runs += 1
+                self.log(f"Gra nr {self.runs}")
+            self.pending_start, self.start_taps = False, 0
+        self._fight(hero, enemies, frame, now)
+
+    def _on_tap(self, action, *_):
+        self.log(f"Klikam: {action.note}")
+        self._tap(action)
+        self.sleep(1.0)
+
+    def _on_back(self, action, *_):
+        self.log(action.note)
+        self._back()
+        self.sleep(1.5)
+
+    def _on_start(self, action, *_):
+        self.in_battle = False
+        limit = self.cfg["limits"]["max_runs"]
+        if limit and self.runs >= limit:
+            return "osiągnięto limit gier"
+        if self.start_taps >= START_LIMIT:
+            return "gra nie startuje mimo klikania Start"
+        self.start_taps += 1
+        self.pending_start = True
+        self.log("Klikam: Start")
+        self._tap(action)
+        self.sleep(3.0)
+
+    def _on_no_energy(self, action, *_):
+        self.in_battle = False
+        if not self.cfg["limits"]["wait_for_energy"]:
+            return f"brak energii ({action.note})"
+        self.log(f"Czekam na energię ({action.note})")
+        self.sleep(60)
+
+    def _on_unknown(self, action, hero, enemies, frame, now):
+        if self.unknown_since is None:
+            self.unknown_since = now
+        if now - self.unknown_since < UNKNOWN_BACK:
+            # Napisy bywają zasłonięte przez efekty; jeśli widać bohatera, walcz dalej.
+            if self.in_battle and hero:
+                self._fight(hero, enemies, frame, now)
+            else:
+                self.sleep(0.7)
+            return None
+        self.unknown_since = None
+        self.backs += 1
+        path = self._save(frame)
+        if self.backs > UNKNOWN_LIMIT:
+            return f"nie rozpoznaję ekranu (zrzut: {path})"
+        self.log(f"Nieznany ekran, cofam (zrzut: {path})")
+        self._back()
+        self.sleep(1.5)
+
+    # --- sterowanie ---
+
+    def _ensure_game(self):
+        package = self.cfg["package"]
+        current = self.dev.foreground()
+        if current is None or current == package:
+            return True
+        self.log(f"Na wierzchu jest {current}, wracam do gry")
+        if self.dry:
+            return False
+        if current == "com.android.vending":  # okno płatności Google Play
+            self.dev.back()
+            self.sleep(1.5)
+        self.dev.launch(package)
+        self.sleep(5)
+        return False
+
+    def _fight(self, hero, enemies, frame, now):
+        move = self.fighter.step(hero, enemies, frame.shape[0], now)
+        if move is None:
+            self.sleep(0.05)
+            return
+        dx, dy, ms = move
+        w, h = self.dev.width, self.dev.height
+        jx, jy = self.cfg["battle"]["joystick"]
+        r = self.cfg["battle"]["joystick_radius"] * w
+        if self.dry:
+            self.log(f"[test] ruch ({dx:+.1f}, {dy:+.1f}) {ms} ms, wrogów: {len(enemies)}")
+            self.sleep(0.3)
+        else:
+            self.dev.swipe(jx * w, jy * h, jx * w + dx * r, jy * h + dy * r, ms)
+
+    def _tap(self, action):
+        if not self.dry:
+            self.dev.tap(action.x * self.dev.width, action.y * self.dev.height)
+
+    def _back(self):
+        if not self.dry:
+            self.dev.back()
+
+    def _save(self, frame):
+        self.debug_dir.mkdir(exist_ok=True)
+        path = self.debug_dir / f"nieznany-{time.strftime('%H%M%S')}.png"
+        cv2.imwrite(str(path), frame)
+        return path
