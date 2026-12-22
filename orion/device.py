@@ -20,6 +20,12 @@ def _adb_path():
     return adbutils.adb_path()
 
 
+def _check_touch(out):
+    if "SecurityException" in out or "INJECT_EVENTS" in out:
+        raise DeviceError("Telefon blokuje sterowanie. Włącz w Opcjach programisty także "
+                          "„Debugowanie USB (Ustawienia zabezpieczeń)” i uruchom telefon ponownie.")
+
+
 class Device:
     def __init__(self, serial=None, adb=None):
         self.adb = adb or _adb_path()
@@ -35,6 +41,8 @@ class Device:
             p = subprocess.run([self.adb, *args], capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise DeviceError(f"ADB nie odpowiada: {' '.join(args)}") from e
+        except OSError as e:
+            raise DeviceError(f"Nie mogę uruchomić programu ADB ({self.adb}): {e}") from e
         if p.returncode:
             raise DeviceError((p.stderr or p.stdout).decode(errors="replace").strip())
         return p.stdout
@@ -99,19 +107,19 @@ class Device:
         try:
             conn = socket.create_connection(self.server, timeout=2)
         except OSError:
-            self.shell(*args)
+            _check_touch(self.shell(*args))
             return
-        with conn:
+        with conn, conn.makefile("rb") as answer:
             try:
                 conn.settimeout(20)
                 for cmd in (f"host:transport:{self.serial}", f"shell:{' '.join(args)}"):
                     conn.sendall(f"{len(cmd):04x}{cmd}".encode())
-                    if conn.recv(4, socket.MSG_WAITALL) != b"OKAY":
+                    if answer.read(4) != b"OKAY":
                         raise DeviceError("Urządzenie nie przyjęło dotyku.")
-                while conn.recv(4096):  # koniec danych = ruch się skończył
-                    pass
+                out = answer.read()  # koniec danych = ruch się skończył
             except OSError as e:
                 raise DeviceError(f"Urządzenie nie odpowiada na dotyk: {e}") from e
+        _check_touch(out.decode(errors="replace"))
 
     def tap(self, x, y):
         self._touch("tap", int(x), int(y))
@@ -129,4 +137,6 @@ class Device:
         return m.group(1) if m else None
 
     def launch(self, package):
-        self.shell("monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
+        out = self.shell("monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1")
+        if "No activities found" in out:
+            raise DeviceError(f"Na urządzeniu nie ma gry {package}. Zainstaluj ją albo popraw package w config.yaml.")

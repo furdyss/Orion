@@ -24,3 +24,24 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -q -r requirements.txt pytest
       - run: python -m pytest -q
+      # Tak jak u gracza: start.bat w folderze z polskimi znakami i spacją, bez podłączonego telefonu.
+      - name: start.bat
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import pathlib, shutil, subprocess, sys
+          import cv2, numpy as np
+          home = pathlib.Path("..") / "Łódź zażółć"
+          shutil.copytree(".", home, ignore=shutil.ignore_patterns(".git"))
+          img = np.full((1560, 720, 3), 60, np.uint8)
+          for text, x, y in (("30/30", 310, 95), ("Start", 290, 1230), ("Campaign", 265, 1535)):
+              cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (255, 255, 255), 3, cv2.LINE_AA)
+          (home / "menu ąę.png").write_bytes(cv2.imencode(".png", img)[1].tobytes())
+          def start(*args):
+              p = subprocess.run(["cmd", "/c", "start.bat", *args], cwd=home, capture_output=True, stdin=subprocess.DEVNULL)
+              out = (p.stdout + p.stderr).decode("utf-8", "replace")
+              sys.stdout.buffer.write(out.encode() + b"\n")
+              return out
+          assert "Nie widz" in start("check")
+          again = start("image", "menu ąę.png")
+          assert "start kampanii" in again and "Instaluje" not in again

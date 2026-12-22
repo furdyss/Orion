@@ -2,6 +2,7 @@
 import time
 from pathlib import Path
 
+import av
 import cv2
 
 from .battle import LAG, Fighter
@@ -16,6 +17,7 @@ VIDEO_LAG = 0.1       # opóźnienie samego obrazu
 UNKNOWN_BACK = 8.0    # nieznany ekran: po tylu sekundach naciśnij Wstecz
 UNKNOWN_LIMIT = 10    # po tylu nieudanych próbach zakończ
 START_LIMIT = 4
+SAME_LIMIT = 25        # tyle razy z rzędu to samo kliknięcie = coś jest nie tak
 WAIT_LIMIT = 6.0      # tyle sekund czekaj na koniec animacji, potem klikaj mimo wszystko
 
 
@@ -47,6 +49,7 @@ class Bot:
         self.trio = None      # trzy ostatnie klatki z podglądu na żywo
         self.before = None    # (klatka, bohater) sprzed ostatniego ruchu
         self.wave = ""
+        self.same = (None, 0)  # (ostatnie kliknięcie, ile razy z rzędu)
 
     def run(self):
         reason = None
@@ -58,7 +61,7 @@ class Bot:
                 self.errors += 1
                 self.log(f"Błąd połączenia ({self.errors}/5): {e}")
                 if self.errors >= 5:
-                    reason = "utracono połączenie z urządzeniem"
+                    reason = str(e)
                 self.sleep(2)
         self.log(f"Koniec: {reason}. Rozegrane gry: {self.runs}.")
 
@@ -68,9 +71,11 @@ class Bot:
         limit = self.cfg["limits"]["max_minutes"]
         if limit and now - self.started > limit * 60:
             return "minął limit czasu"
-        if now - self.last_app_check > 10:
+        fighting = self.in_battle and self.pause_seen and not self.hidden  # grę widać, nie trzeba pytać
+        if now - self.last_app_check > 10 and not fighting:
+            ready = self._ensure_game()
             self.last_app_check = now
-            if not self._ensure_game():
+            if not ready:
                 return None
 
         self.trio = self.dev.recent(now)
@@ -82,6 +87,8 @@ class Bot:
         covered = self.pause_seen and self.hidden >= 2  # okno zasłania ekran walki
         every = OCR_RARELY if self.pause_seen else OCR_EVERY
         if self.in_battle and (hero or pause) and not covered and now - self.last_ocr < every:
+            self.unknown_since = self.wait_since = None
+            self.backs, self.same = 0, (None, 0)
             self._fight(hero, enemies, frame, now)
             return None
 
@@ -90,6 +97,12 @@ class Bot:
         action = decide(self.reader.read(frame), self.cfg["skills"], patient)
         if action.kind == "unknown" and pause:
             action = Action("battle")
+        elif action.kind == "battle" and covered:
+            action = Action("unknown")  # napisy walki widać też spod okna, które ją zasłania
+        if action.kind in ("tap", "back"):
+            self.same = (action, self.same[1] + 1 if self.same[0] == action else 1)
+            if self.same[1] > SAME_LIMIT:
+                return f"klikanie „{action.note}” nic nie zmienia (zrzut: {self._save(frame)})"
         if action.kind != "wait":
             self.wait_since = None
         if action.kind != "unknown":
@@ -101,6 +114,7 @@ class Bot:
     def _on_battle(self, action, hero, enemies, frame, now):
         if not self.in_battle:
             self.in_battle = True
+            self.wave, self.before = "", None
             self.fighter = Fighter(self.cfg["battle"], now)
             if self.pending_start:
                 self.runs += 1
@@ -246,19 +260,25 @@ class Bot:
         cv2.putText(img, note, (10, img.shape[0] - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         img = cv2.resize(img, (img.shape[1] // 4 * 2, img.shape[0] // 4 * 2), interpolation=cv2.INTER_AREA)
         if self.video is None:
-            self.debug_dir.mkdir(exist_ok=True)
-            path = str(self.debug_dir / f"gra-{time.strftime('%Y%m%d-%H%M%S')}.mp4")
-            self.video = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 5, (img.shape[1], img.shape[0]))
+            self.debug_dir.mkdir(parents=True, exist_ok=True)
+            path = self.debug_dir / f"gra-{time.strftime('%Y%m%d-%H%M%S')}.mp4"
+            # Otwieramy plik sami, bo OpenCV na Windows nie radzi sobie z polskimi znakami w ścieżce.
+            self.video_file = path.open("wb")
+            self.video = av.open(self.video_file, "w", format="mp4")
+            codec = self.video.add_stream("mpeg4", rate=5, bit_rate=2_000_000).codec_context
+            codec.width, codec.height, codec.pix_fmt = img.shape[1], img.shape[0], "yuv420p"
             self.log(f"Nagrywam podgląd: {path}")
-        self.video.write(img)
+        self.video.mux(self.video.streams[0].encode(av.VideoFrame.from_ndarray(img, "bgr24")))
 
     def close(self):
         if self.video:
-            self.video.release()
+            self.video.mux(self.video.streams[0].encode())
+            self.video.close()
+            self.video_file.close()
             self.video = None
 
     def _save(self, frame):
-        self.debug_dir.mkdir(exist_ok=True)
+        self.debug_dir.mkdir(parents=True, exist_ok=True)
         path = self.debug_dir / f"nieznany-{time.strftime('%H%M%S')}.png"
-        cv2.imwrite(str(path), frame)
+        path.write_bytes(cv2.imencode(".png", frame)[1].tobytes())
         return path

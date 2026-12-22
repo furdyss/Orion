@@ -106,3 +106,17 @@ def test_boss_wave_without_level_is_battle():
 def test_wave_number_higher_on_short_screens():
     assert decide([T("50", 0.53, 0.084)], PRIO).kind == "battle"
     assert decide([T("26/30", 0.5, 0.07)], PRIO).kind == "unknown"  # energia w menu
+
+
+def test_roulette_with_revive_prize_is_still_spun():
+    a = decide([T("Roulette", 0.5, 0.18), T("Revive", 0.7, 0.4), T("Start", 0.5, 0.78)], PRIO)
+    assert (a.kind, a.y) == ("tap", 0.78)
+
+
+def test_menu_with_devil_in_chapter_name_starts():
+    assert decide(MENU + [T("Devil Castle", 0.5, 0.3)], PRIO).kind == "start"
+
+
+def test_unreadable_devil_buttons_end_in_rejection():
+    a = decide(devil("Multishot", buttons=False), PRIO, patient=False)
+    assert a.kind == "tap" and a.x < 0.5 and 0.7 < a.y < 0.8

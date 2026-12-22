@@ -1,9 +1,11 @@
+import av
 import cv2
 import numpy as np
 import yaml
 from pathlib import Path
 
 from orion.bot import Bot
+from orion.device import DeviceError
 from orion.vision import Text as T
 
 CFG = yaml.safe_load((Path(__file__).parent.parent / "config.yaml").read_text(encoding="utf-8"))
@@ -196,3 +198,69 @@ def test_records_what_bot_sees(tmp_path):
     bot.close()
     video = cv2.VideoCapture(str(next(tmp_path.glob("gra-*.mp4"))))
     assert video.read()[0]
+
+
+def test_leaves_unknown_window_covering_battle():
+    """Poziom widać też spod okna, więc sam napis Lv nie może oznaczać walki."""
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([BATTLE] * 99, dev)
+    bot.tick()
+    dev.trio = (*[battle_frame(pause=False)] * 3, 0.1)
+    for _ in range(40):
+        bot.tick()
+    assert ("back",) in dev.calls
+
+
+def test_old_unknown_screen_does_not_trigger_back(tmp_path):
+    dev = StreamingDevice()
+    clear, covered = [(*[battle_frame(pause=p)] * 3, 0.1) for p in (True, False)]
+    bot, _, _ = make([BATTLE] + [[]] * 99, dev, tmp=tmp_path)
+    for trio, count in ((clear, 2), (covered, 3), (clear, 20), (covered, 3)):
+        dev.trio = trio
+        for _ in range(count):
+            bot.tick()
+    assert ("back",) not in dev.calls
+
+
+def test_stops_when_same_click_changes_nothing(tmp_path):
+    bot, dev, logs = make([SKILL] * 500, tmp=tmp_path)
+    bot.run()
+    assert "nic nie zmienia" in logs[-1] and len(dev.calls) < 60
+
+
+def test_does_not_check_foreground_app_during_visible_battle():
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([BATTLE] * 9, dev)
+    bot.tick()
+    dev.foreground = lambda: 1 / 0  # trwa ułamek sekundy, w którym bot nie unika
+    for _ in range(25):
+        bot.tick()
+
+
+def test_last_error_is_in_the_reason():
+    dev = FakeDevice()
+    bot, _, logs = make([], dev)
+
+    def broken():
+        raise DeviceError("telefon blokuje dotyk")
+
+    dev.foreground = broken
+    bot.run()
+    assert "telefon blokuje dotyk" in logs[-1]
+
+
+def test_files_in_folder_with_polish_name(tmp_path):
+    folder = tmp_path / "Łódź zażółć" / "debug"
+    dev = StreamingDevice()
+    dev.trio = (*[battle_frame()] * 3, 0.1)
+    bot, _, _ = make([BATTLE], dev, tmp=folder)
+    bot.record = True
+    for _ in range(4):
+        bot.tick()
+    bot.close()
+    path = bot._save(battle_frame())
+    assert path.stat().st_size > 1000
+    with av.open(next(folder.glob("gra-*.mp4")).open("rb")) as video:
+        assert next(video.decode(video=0)).width == 360

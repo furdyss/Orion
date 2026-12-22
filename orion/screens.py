@@ -76,8 +76,8 @@ def _cost(texts, start):
 def _devil(texts, priority, patient):
     """Umowa z diabłem kosztuje maksymalne HP, więc podpisujemy tylko dla umiejętności z listy."""
     sign, reject = _exact(texts, ["Sign"]), _exact(texts, ["Reject"])
-    if not (sign and reject):
-        return Action("wait", note="diabeł") if patient else None
+    if not (sign and reject):  # przyciski pojawiają się po animacji; gdy ich nie widać, klikaj tam, gdzie jest Reject
+        return Action("wait", note="diabeł") if patient else Action("tap", 0.33, 0.75, "odmawiam diabłu")
     wanted = [t for t in texts if 0.36 < t.y < 0.45 and rank_skill(t.text, priority) is not None]
     if wanted:
         return Action("tap", sign.x, sign.y, f"umowa z diabłem: {wanted[0].text}")
@@ -112,24 +112,21 @@ def decide(texts, priority, patient=True):
     if PRICE.search(joined) or MONEY.search(joined):
         return Action("back", note="ekran zakupu - cofam")
 
-    if re.search(r"\bdevil\b", joined, re.I):
-        action = _devil(texts, priority, patient)
-        if action:
-            return action
-
-    if re.search(r"\b(revive|quit|exit the game)\b", joined, re.I):
-        no = _exact(texts, DECLINE)
-        return Action("tap", no.x, no.y, "odmawiam") if no else Action("back", note="odmawiam")
-
     start = _exact(texts, ["Start"])
     if start and _exact(texts, ["Campaign"]):
         energy, cost = _energy(texts), _cost(texts, start)
         if energy is not None and energy < cost:
             return Action("no_energy", note=f"energia {energy}, potrzeba {cost}")
         return Action("start", start.x, start.y, "start kampanii")
-
     if start and re.search(r"\broulette\b", joined, re.I):
         return Action("tap", start.x, start.y, "ruletka")
+
+    if re.search(r"\b(met a|with the) devil\b", joined, re.I):
+        return _devil(texts, priority, patient)
+
+    if re.search(r"\b(revive|quit|exit the game)\b", joined, re.I):
+        no = _exact(texts, DECLINE)
+        return Action("tap", no.x, no.y, "odmawiam") if no else Action("back", note="odmawiam")
 
     hint = next((t for t in texts if TAP_HINT.search(t.text)), None)
     if hint:

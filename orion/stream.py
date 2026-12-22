@@ -44,7 +44,7 @@ class Stream:
 
     def __init__(self, adb, serial, size, pause=1.0, log=print):
         w, h = size
-        self.height = round(h * WIDTH / w)
+        self.height = round(h * (WIDTH / w))
         self.adb = [adb, "-s", serial, "exec-out"]
         self.cmd = [*self.adb, "screenrecord", "--output-format=h264", "--bit-rate", "8000000"]
         self.pause, self.log = pause, log
@@ -69,7 +69,8 @@ class Stream:
             size = ["--size", f"{WIDTH}x{self.height // 16 * 16}"] if failures % 2 == 0 else []
             try:
                 got = self._record([*self.cmd, *size, "-"])
-            except OSError:
+            except Exception as e:  # podgląd to dodatek: jego błąd nie może zatrzymać gry
+                self.log(f"Błąd podglądu na żywo: {e}")
                 got = 0
             failures = 0 if got else failures + 1  # nagranie samo kończy się po 3 minutach
             if not got:
